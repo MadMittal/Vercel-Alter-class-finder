@@ -11,7 +11,7 @@ import vm from 'node:vm';
 import { getTodayIST, addDaysISO, isNonAcademicSession, apiCacheHeaders } from '../lib/config.js';
 import { parseRange, strikeRatio, classifySession, splitCellEntries, extractRoom } from '../lib/parser.js';
 import { buildDataset } from '../lib/build.js';
-import { getLiveDataset } from '../lib/sheets.js';
+import { getLiveDataset, toPublicDataset } from '../lib/sheets.js';
 import { queryTimetable, queryAlternates, getClashAdvice, querySubjectSessions, queryUpcomingClashDays } from '../lib/query.js';
 
 let passed = 0;
@@ -199,6 +199,16 @@ check('Edge CDN apiCacheHeaders sets Vercel-CDN-Cache-Control s-maxage=300 norma
     'Vercel-CDN-Cache-Control': 'public, s-maxage=300, stale-while-revalidate=60',
   });
   assert.deepEqual(apiCacheHeaders(true), { 'Cache-Control': 'no-store' });
+});
+
+check('toPublicDataset strips rawText and preserves all client query outputs', () => {
+  const pub = toPublicDataset(liveDataset);
+  assert.equal(pub.sessions.length, liveDataset.sessions.length);
+  assert.equal(pub.sessions.every(s => !('rawText' in s)), true);
+  const tt = queryTimetable(pub, 'A', '2000-01-01', '2099-12-31');
+  assert.ok(tt.length > 0);
+  const advice = getClashAdvice(pub, 'A', '2026-11-25', '2026-11-24');
+  assert.equal(advice.hasClash, true);
 });
 
 console.log('\n=== LEVEL 3: GAS PURE TEST SUITE (src/*.gs) ===');
