@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { getTodayIST, addDaysISO, isNonAcademicSession, apiCacheHeaders } from '../lib/config.js';
-import { parseRange, strikeRatio, classifySession, splitCellEntries } from '../lib/parser.js';
+import { parseRange, strikeRatio, classifySession, splitCellEntries, extractRoom } from '../lib/parser.js';
 import { buildDataset } from '../lib/build.js';
 import { getLiveDataset } from '../lib/sheets.js';
 import { queryTimetable, queryAlternates, getClashAdvice, querySubjectSessions, queryUpcomingClashDays } from '../lib/query.js';
@@ -60,6 +60,18 @@ check('Non-academic & Academic sub-type separation works strictly', () => {
   assert.equal(classifySession('Holiday').type, 'Holiday');
   assert.equal(classifySession('Payal (60)').type, 'Course');
   assert.equal(classifySession('Payal (60)').course, 'Business Valuation');
+  assert.equal(classifySession('Rohit').type, 'Course');
+  assert.equal(classifySession('Rohit').course, 'Unit Economics');
+  assert.equal(classifySession('Rohit(40)').course, 'Unit Economics');
+  assert.equal(classifySession('Harsh').type, 'Course');
+  assert.equal(classifySession('Harsh').course, 'B2B Marketing');
+  assert.equal(classifySession('Harsh (40)').course, 'B2B Marketing');
+  assert.equal(classifySession('Kushagra').type, 'Non-Academic');
+  assert.equal(classifySession('Dr. Bhupesh').course, 'Market Research 1');
+  assert.equal(classifySession('-Makers Lab').course, 'Prod Lab');
+  assert.equal(extractRoom('cc-Madhur-C.1002'), 'Capital Build 1002');
+  assert.equal(extractRoom('cc-Vanshika-c. 901'), 'Capital Build 901');
+  assert.equal(extractRoom('cc-Vanshika-CDS 705'), 'CDS 705');
 });
 
 check('Per-entry strikethrough detection separates Active and Cancelled inside same cell', () => {
@@ -128,17 +140,17 @@ check('Section A Nov 25 clash detects same-day FREE earlier alternate honestly',
   assert.equal(bv.bestAlternate.free, true);
 });
 
-check('BUG 1 FIX: Section B Nov 25 clash NEVER claims Both can be attended / Clash-Free when 9 AM conflicts with Market Research', () => {
+check('BUG 1 FIX: Section B Nov 25 clash NEVER claims Both can be attended / Clash-Free when 9 AM conflicts with Market Research 1', () => {
   const advice = getClashAdvice(liveDataset, 'B', '2026-11-25', '2026-11-24');
   assert.equal(advice.hasClash, true);
   assert.equal(advice.recommendation.hasClashFreeOption, false);
   assert.equal(advice.recommendation.attendSessionId, null);
-  assert.ok(advice.recommendation.reason.includes('Market Research'), 'Must explicitly name Market Research conflict');
+  assert.ok(advice.recommendation.reason.includes('Market Research 1'), 'Must explicitly name Market Research 1 conflict');
   assert.equal(advice.recommendation.reason.includes('Both classes can be attended'), false);
   for (const ev of advice.evaluatedSessions) {
     assert.equal(ev.hasFreeAlternates, false);
     assert.equal(ev.bestAlternate.free, false);
-    assert.equal(ev.bestAlternate.conflictsWith[0].course, 'Market Research');
+    assert.equal(ev.bestAlternate.conflictsWith[0].course, 'Market Research 1');
   }
 });
 
@@ -163,6 +175,22 @@ check('Product Growth has equal 8 sessions across A, B, F (Bhanu ODC separated c
     counts[sec] = liveDataset.sessions.filter(s => s.section === sec && s.course === 'Product Growth' && s.type === 'Course' && s.status === 'Active').length;
   }
   assert.deepEqual(counts, { A: 8, B: 8, F: 8 });
+});
+
+check('Unit Economics (Shreyas + Rohit) & B2B Marketing (Ashish + Harsh) include all 8 sections A-H', () => {
+  const ueCounts = {};
+  const b2bCounts = {};
+  for (const sec of ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H']) {
+    ueCounts[sec] = liveDataset.sessions.filter(s => s.section === sec && s.course === 'Unit Economics' && s.type === 'Course' && s.status === 'Active').length;
+    b2bCounts[sec] = liveDataset.sessions.filter(s => s.section === sec && s.course === 'B2B Marketing' && s.type === 'Course' && s.status === 'Active').length;
+  }
+  assert.deepEqual(ueCounts, { A: 5, B: 5, C: 5, D: 5, E: 5, F: 5, G: 5, H: 5 });
+  assert.deepEqual(b2bCounts, { A: 10, B: 10, C: 10, D: 10, E: 10, F: 10, G: 10, H: 10 });
+  const dec4Ue = liveDataset.sessions.filter(s => s.date === '2026-12-04' && s.course === 'Unit Economics');
+  assert.equal(dec4Ue.length, 8);
+  assert.ok(liveDataset.courses.some(c => c.name === 'Unit Economics' && c.maxNo === 5));
+  assert.ok(liveDataset.courses.some(c => c.name === 'Prod Lab' && c.maxNo === 5));
+  assert.ok(liveDataset.courses.some(c => c.name === 'Market Research 1'));
 });
 
 check('Edge CDN apiCacheHeaders sets Vercel-CDN-Cache-Control s-maxage=300 normally and no-store on force refresh', () => {
