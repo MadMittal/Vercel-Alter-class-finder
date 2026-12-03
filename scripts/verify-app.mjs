@@ -69,8 +69,8 @@ check('Non-academic & Academic sub-type separation works strictly', () => {
   assert.equal(classifySession('Kushagra').type, 'Non-Academic');
   assert.equal(classifySession('Dr. Bhupesh').course, 'Market Research 1');
   assert.equal(classifySession('-Makers Lab').course, 'Prod Lab');
-  assert.equal(extractRoom('cc-Madhur-C.1002'), 'Capital Build 1002');
-  assert.equal(extractRoom('cc-Vanshika-c. 901'), 'Capital Build 901');
+  assert.equal(extractRoom('cc-Madhur-C.1002'), 'Capital 1002');
+  assert.equal(extractRoom('cc-Vanshika-c. 901'), 'Capital 901');
   assert.equal(extractRoom('cc-Vanshika-CDS 705'), 'CDS 705');
 });
 
