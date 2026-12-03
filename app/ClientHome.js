@@ -19,12 +19,14 @@ function pluralize(count, singular, plural) {
 
 export default function ClientHome({ initialData }) {
   const [dataset, setDataset] = useState(initialData);
-  const [todayISO, setTodayISO] = useState(initialData?.today || getTodayIST());
+  const [todayISO, setTodayISO] = useState(initialData?.today || '');
   const [loadingInitial, setLoadingInitial] = useState(!initialData);
+  const [loadError, setLoadError] = useState(false);
 
   const [section, setSection] = useState('A');
   const [dateFilter, setDateFilter] = useState('today_tomorrow');
   const [onlyClashes, setOnlyClashes] = useState(false);
+  const prevDateFilterRef = useRef('today_tomorrow');
   const [activeTab, setActiveTab] = useState('schedule');
   const [alternatesReturnTab, setAlternatesReturnTab] = useState('schedule');
 
@@ -47,6 +49,12 @@ export default function ClientHome({ initialData }) {
   const [refreshing, setRefreshing] = useState(false);
   const [toastMessage, setToastMessage] = useState('');
   const toastTimer = useRef(null);
+  const syncAbortRef = useRef(null);
+  const hasDatasetRef = useRef(Boolean(initialData));
+
+  useEffect(() => {
+    hasDatasetRef.current = Boolean(dataset);
+  }, [dataset]);
 
   useEffect(() => {
     try {
@@ -66,7 +74,11 @@ export default function ClientHome({ initialData }) {
     const interval = setInterval(() => {
       syncDataset(false);
     }, CFG.CACHE_TTL_MS);
-    return () => clearInterval(interval);
+    return () => {
+      clearInterval(interval);
+      if (syncAbortRef.current) syncAbortRef.current.abort();
+      if (toastTimer.current) clearTimeout(toastTimer.current);
+    };
   }, []);
 
   function showToast(msg) {
@@ -86,11 +98,17 @@ export default function ClientHome({ initialData }) {
   }
 
   async function syncDataset(force = false) {
+    if (syncAbortRef.current) syncAbortRef.current.abort();
+    const controller = new AbortController();
+    syncAbortRef.current = controller;
+
     if (force) setRefreshing(true);
     try {
-      const res = await fetch(`/api/bootstrap${force ? '?refresh=1' : ''}`);
+      const res = await fetch(`/api/bootstrap${force ? '?refresh=1' : ''}`, {
+        signal: controller.signal,
+      });
       const json = await res.json();
-      if (json.ok && json.data) {
+      if (res.ok && json.ok && json.data) {
         setDataset({
           meta: {
             termLabel: json.data.termLabel,
@@ -104,14 +122,22 @@ export default function ClientHome({ initialData }) {
           sessions: json.data.sessions || [],
         });
         setTodayISO(json.data.today || getTodayIST());
+        setLoadError(false);
         stampSyncClock();
         if (force) showToast('Timetable synced with Google Sheets!');
+      } else {
+        if (!hasDatasetRef.current) setLoadError(true);
+        if (force) showToast('Could not refresh right now');
       }
-    } catch (_) {
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
+      if (!hasDatasetRef.current) setLoadError(true);
       if (force) showToast('Could not refresh right now');
     } finally {
-      setLoadingInitial(false);
-      if (force) setRefreshing(false);
+      if (syncAbortRef.current === controller) {
+        setLoadingInitial(false);
+        if (force) setRefreshing(false);
+      }
     }
   }
 
@@ -126,7 +152,7 @@ export default function ClientHome({ initialData }) {
   }
 
   const { timetableDays, upcomingClashes } = useMemo(() => {
-    if (!dataset) return { timetableDays: [], upcomingClashes: [] };
+    if (!dataset || !todayISO) return { timetableDays: [], upcomingClashes: [] };
     let from = todayISO;
     let to = todayISO;
     if (dateFilter === 'today_tomorrow') {
@@ -191,7 +217,10 @@ export default function ClientHome({ initialData }) {
     window.scrollTo({ top: 0, behavior: 'auto' });
   }
 
-  const activeCluster = clashAdvice?.clusters?.[selectedClusterIdx] || clashAdvice;
+  const safeClusterIdx = clashAdvice?.clusters?.length
+    ? Math.min(selectedClusterIdx, clashAdvice.clusters.length - 1)
+    : 0;
+  const activeCluster = clashAdvice?.clusters?.[safeClusterIdx] || null;
 
   function handleConfirmPlan(keptSessionId) {
     const sessions = activeCluster?.evaluatedSessions;
@@ -303,7 +332,7 @@ export default function ClientHome({ initialData }) {
   function formatDisplayDate(isoDate, dow) {
     if (!isoDate) return '';
     const [y, mo, d] = isoDate.split('-').map(Number);
-    const curYear = parseInt(todayISO.slice(0, 4), 10);
+    const curYear = todayISO ? parseInt(todayISO.slice(0, 4), 10) : y;
     const yrSuffix = y !== curYear ? ` '${String(y).slice(-2)}` : '';
     return `${dow ? dow + ', ' : ''}${d} ${MONTHS[mo - 1]}${yrSuffix}`;
   }
@@ -331,9 +360,15 @@ export default function ClientHome({ initialData }) {
       }
     : null;
   const visibleDays = onlyClashes ? timetableDays.filter(d => d.hasClash) : timetableDays;
-  const filteredCourses = (dataset?.courses || []).filter(c =>
-    c.name.toLowerCase().includes(courseSearch.trim().toLowerCase())
-  );
+  const filteredCourses = useMemo(() => {
+    const q = courseSearch.trim().toLowerCase();
+    const list = (dataset?.courses || []).filter(c => c.name.toLowerCase().includes(q));
+    if (selectedCourse && !list.some(c => c.name === selectedCourse)) {
+      const sel = (dataset?.courses || []).find(c => c.name === selectedCourse);
+      if (sel) return [sel, ...list];
+    }
+    return list;
+  }, [dataset, courseSearch, selectedCourse]);
   const selectedCourseObj = dataset?.courses?.find(c => c.name === selectedCourse);
 
   return (
@@ -341,15 +376,22 @@ export default function ClientHome({ initialData }) {
       {/* Top Bar */}
       <header className="mu-header">
         <div className="header-container">
-          <div className="logo-title-group" onClick={() => setActiveTab('schedule')}>
+          <button
+            type="button"
+            className="logo-title-group"
+            onClick={() => setActiveTab('schedule')}
+            aria-label="Alt-Class Finder Home"
+          >
             <img src="/mu-logo.png" alt="Masters' Union" className="mu-logo-img" />
             <span className="app-tag">Alt-Class Finder</span>
-          </div>
+          </button>
           <button
             id="sync-pill"
+            type="button"
             className="sync-status-pill"
             onClick={() => syncDataset(true)}
             title="Auto-updates every 5 minutes. Click to refresh now."
+            aria-label={refreshing ? 'Syncing timetable' : 'Live sync every 5 minutes. Click to refresh now.'}
           >
             <span className="pulse-indicator"></span>
             <span>{refreshing ? 'Syncing…' : 'Live Sync · 5m'}</span>
@@ -364,11 +406,14 @@ export default function ClientHome({ initialData }) {
             <span>1. Pick Your Section:</span>
             <span style={{ color: 'var(--google-blue)', fontWeight: 700 }}>Section {section}</span>
           </div>
-          <div className="section-chips-grid">
+          <div className="section-chips-grid" role="group" aria-label="Pick your section">
             {SECTIONS.map(s => (
               <button
                 key={s}
+                type="button"
                 className={`section-chip ${section === s ? 'active' : ''}`}
+                aria-pressed={section === s}
+                aria-label={`Section ${s}`}
                 onClick={() => handleSectionChange(s)}
               >
                 {s}
@@ -378,20 +423,29 @@ export default function ClientHome({ initialData }) {
         </div>
 
         {/* Tab Navigation */}
-        <nav className="nav-tabs">
+        <nav className="nav-tabs" role="tablist" aria-label="Main navigation">
           <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'schedule' || activeTab === 'clash' || activeTab === 'alternates'}
             className={`nav-tab-btn ${activeTab === 'schedule' || activeTab === 'clash' || activeTab === 'alternates' ? 'active' : ''}`}
             onClick={() => setActiveTab('schedule')}
           >
             📅 Schedule
           </button>
           <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'subject'}
             className={`nav-tab-btn ${activeTab === 'subject' ? 'active' : ''}`}
             onClick={() => setActiveTab('subject')}
           >
             🔍 Browse Subjects
           </button>
           <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'status'}
             className={`nav-tab-btn ${activeTab === 'status' ? 'active' : ''}`}
             onClick={() => setActiveTab('status')}
           >
@@ -407,35 +461,51 @@ export default function ClientHome({ initialData }) {
             {/* Filter Pills */}
             <div className="filter-pills-bar">
               <button
+                type="button"
                 className={`filter-pill ${dateFilter === 'today_tomorrow' && !onlyClashes ? 'active' : ''}`}
+                aria-pressed={dateFilter === 'today_tomorrow' && !onlyClashes}
                 onClick={() => { setOnlyClashes(false); setDateFilter('today_tomorrow'); }}
               >
                 ⚡ Today & Tomorrow
               </button>
               <button
+                type="button"
                 className={`filter-pill ${dateFilter === '7d' && !onlyClashes ? 'active' : ''}`}
+                aria-pressed={dateFilter === '7d' && !onlyClashes}
                 onClick={() => { setOnlyClashes(false); setDateFilter('7d'); }}
               >
                 📅 Next 7 Days
               </button>
               <button
+                type="button"
                 className={`filter-pill ${dateFilter === '15d' && !onlyClashes ? 'active' : ''}`}
+                aria-pressed={dateFilter === '15d' && !onlyClashes}
                 onClick={() => { setOnlyClashes(false); setDateFilter('15d'); }}
               >
                 📅 Next 15 Days
               </button>
               <button
+                type="button"
                 className={`filter-pill ${dateFilter === 'all' && !onlyClashes ? 'active' : ''}`}
+                aria-pressed={dateFilter === 'all' && !onlyClashes}
                 onClick={() => { setOnlyClashes(false); setDateFilter('all'); }}
               >
                 🗓️ Entire Term
               </button>
               {upcomingClashes.length > 0 && (
                 <button
+                  type="button"
                   className={`filter-pill clash-toggle ${onlyClashes ? 'active' : ''}`}
+                  aria-pressed={onlyClashes}
                   onClick={() => {
-                    if (!onlyClashes && dateFilter === 'today_tomorrow') setDateFilter('all');
-                    setOnlyClashes(!onlyClashes);
+                    if (!onlyClashes) {
+                      prevDateFilterRef.current = dateFilter;
+                      setDateFilter('all');
+                      setOnlyClashes(true);
+                    } else {
+                      setOnlyClashes(false);
+                      setDateFilter(prevDateFilterRef.current || 'today_tomorrow');
+                    }
                   }}
                 >
                   ⚠️ Clashes Only ({upcomingClashes.length})
@@ -444,7 +514,7 @@ export default function ClientHome({ initialData }) {
             </div>
 
             {/* Upcoming Clashes Summary Alert */}
-            {!loadingInitial && (
+            {!loadingInitial && dataset && (
               upcomingClashes.length > 0 ? (
                 <div className="clash-summary-banner" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
@@ -500,6 +570,28 @@ export default function ClientHome({ initialData }) {
                   <div className="skeleton-bar" style={{ height: 14, width: '60%' }}></div>
                 </div>
               </div>
+            ) : !dataset && loadError ? (
+              <div className="empty-state-box">
+                <div style={{ fontSize: 32, marginBottom: 8 }}>⚠️</div>
+                <p style={{ fontWeight: 700, fontSize: 16, color: 'var(--text-primary)', marginBottom: 4 }}>
+                  Could not load timetable
+                </p>
+                <p style={{ fontSize: 14, color: 'var(--text-secondary)', marginBottom: 14 }}>
+                  Unable to reach the timetable service right now. Please check your connection and try again.
+                </p>
+                <button
+                  type="button"
+                  className="action-attend-btn"
+                  style={{ maxWidth: 220, margin: '0 auto' }}
+                  onClick={() => {
+                    setLoadingInitial(true);
+                    setLoadError(false);
+                    syncDataset(false);
+                  }}
+                >
+                  🔄 Retry
+                </button>
+              </div>
             ) : visibleDays.length === 0 ? (
               <div className="empty-state-box">
                 <div style={{ fontSize: 32, marginBottom: 8 }}>☕</div>
@@ -534,8 +626,8 @@ export default function ClientHome({ initialData }) {
                         {isToday && <span className="today-badge">Today</span>}
                       </div>
                       {d.hasClash && clashingCount > 0 && (
-                        <button className="clash-alert-pill" onClick={() => openClashResolver(d)}>
-                          ⚠️ {pluralize(clashingCount, 'Class Clashes', 'Clashes')} — Find Alternate
+                        <button type="button" className="clash-alert-pill" onClick={() => openClashResolver(d)}>
+                          ⚠️ {pluralize(clashingCount, 'Class Clash', 'Clashes')} — Find Alternate
                         </button>
                       )}
                     </div>
@@ -638,7 +730,8 @@ export default function ClientHome({ initialData }) {
                 {clashAdvice.clusters.map((cl, idx) => (
                   <button
                     key={idx}
-                    className={`cluster-pill ${selectedClusterIdx === idx ? 'active' : ''}`}
+                    type="button"
+                    className={`cluster-pill ${safeClusterIdx === idx ? 'active' : ''}`}
                     onClick={() => { setSelectedClusterIdx(idx); setConfirmedPlan(null); }}
                   >
                     Clash {idx + 1}: {cl.timeFormatted}
@@ -808,7 +901,18 @@ export default function ClientHome({ initialData }) {
                 )}
 
                 {/* Decision Cards — handles 2-way and 3+ way clashes uniformly */}
-                {activeCluster?.evaluatedSessions?.map((kept, idx) => {
+                {!activeCluster?.evaluatedSessions?.length ? (
+                  <div className="empty-state-box">
+                    <div style={{ fontSize: 32, marginBottom: 8 }}>✅</div>
+                    <p style={{ fontWeight: 700, fontSize: 16, color: 'var(--text-primary)', marginBottom: 4 }}>
+                      No active clashes found for this date
+                    </p>
+                    <p style={{ fontSize: 14, color: 'var(--text-secondary)', marginBottom: 14 }}>
+                      This clash may have been resolved in the latest timetable update.
+                    </p>
+                  </div>
+                ) : (
+                  activeCluster.evaluatedSessions.map((kept, idx) => {
                   const others = activeCluster.evaluatedSessions.filter(o => o.session.id !== kept.session.id);
                   const isRec = activeCluster.recommendation?.attendSessionId === kept.session.id;
                   const keptTime = `${formatMinTo12h(kept.session.startMin)} – ${formatMinTo12h(kept.session.endMin)}`;
@@ -984,22 +1088,20 @@ export default function ClientHome({ initialData }) {
                       {others.map(other =>
                         !other.hasNoAlternates && other.totalAlternates > 0 && (
                           <div key={other.session.id} style={{ textAlign: 'center', marginTop: 8 }}>
-                            <a
-                              href="#"
-                              onClick={(e) => {
-                                e.preventDefault();
-                                openAlternatesForSession(other.session.id, 'clash');
-                              }}
-                              style={{ fontSize: 13, color: 'var(--google-blue)', textDecoration: 'underline', fontWeight: 600 }}
+                            <button
+                              type="button"
+                              className="link-inline-btn"
+                              onClick={() => openAlternatesForSession(other.session.id, 'clash')}
                             >
                               View all {pluralize(other.totalAlternates, 'alternate slot', 'alternate slots')} for {other.session.course} →
-                            </a>
+                            </button>
                           </div>
                         )
                       )}
                     </div>
                   );
-                })}
+                })
+                )}
 
                 <button
                   className="back-nav-btn"
@@ -1027,7 +1129,7 @@ export default function ClientHome({ initialData }) {
 
             {skippedSession && (
               <div className="skipped-summary-banner">
-                <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--google-amber)', marginBottom: 2, textTransform: 'uppercase' }}>
+                <div style={{ fontSize: 12, fontWeight: 700, color: '#B06000', marginBottom: 2, textTransform: 'uppercase' }}>
                   ALL ALTERNATE TIMINGS
                 </div>
                 <div style={{ fontSize: 18, fontWeight: 700, color: 'var(--text-primary)' }}>
@@ -1290,7 +1392,7 @@ export default function ClientHome({ initialData }) {
         )}
       </main>
 
-      <div id="toast" className={toastMessage ? 'show' : ''}>
+      <div id="toast" role="status" aria-live="polite" className={toastMessage ? 'show' : ''}>
         {toastMessage}
       </div>
     </div>

@@ -47,6 +47,11 @@
   -webkit-tap-highlight-color: transparent;
 }
 
+:focus-visible {
+  outline: 2px solid var(--google-blue);
+  outline-offset: 2px;
+}
+
 body {
   font-family: "Google Sans", Roboto, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
   background-color: var(--surface-bg);
@@ -85,6 +90,11 @@ header.mu-header {
   text-decoration: none;
   cursor: pointer;
   min-width: 0;
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  color: inherit;
 }
 
 .mu-logo-img {
@@ -911,6 +921,18 @@ header.mu-header {
   margin-bottom: 10px;
 }
 
+.link-inline-btn {
+  background: none;
+  border: none;
+  padding: 4px 0;
+  font-family: inherit;
+  font-size: 13px;
+  color: var(--google-blue);
+  text-decoration: underline;
+  font-weight: 600;
+  cursor: pointer;
+}
+
 /* ── Subject Browser ────────────────────────────────────────── */
 .form-card {
   background: var(--surface-card);
@@ -1044,9 +1066,23 @@ header.mu-header {
   .app-container {
     padding: 12px 12px;
   }
+  .section-chips-grid {
+    grid-template-columns: repeat(4, 1fr);
+  }
+  .section-chip {
+    min-height: 44px;
+  }
   .nav-tab-btn {
     font-size: 12px;
     padding: 8px 4px;
+    white-space: normal;
+    text-align: center;
+    line-height: 1.2;
+  }
+  #toast {
+    max-width: calc(100vw - 32px);
+    white-space: normal;
+    text-align: center;
   }
   .clash-summary-banner,
   .clash-warning-box {

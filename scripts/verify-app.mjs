@@ -41,6 +41,7 @@ check('Parser time range handles am/pm inheritance and boundaries', () => {
   assert.deepEqual(parseRange('9 to 11 am'), { start: 540, end: 660 });
   assert.deepEqual(parseRange('6.45 pm to 8.45pm'), { start: 1125, end: 1245 });
   assert.deepEqual(parseRange('12.15 pm to 1.15 pm'), { start: 735, end: 795 });
+  assert.deepEqual(parseRange('9:00 to 11:00'), { start: 540, end: 660 });
 });
 
 check('Non-academic & Academic sub-type separation works strictly', () => {
@@ -101,6 +102,51 @@ check('Cancelled sessions and ALL-section sessions do NOT consume Session #', ()
   assert.equal(ds.sessions.find(s => s.section === 'ALL').no, null);
 });
 
+check('Multi-cluster day, 3-way clash, groupId endMin, partial conflict warning, and subject week', () => {
+  const ds = buildDataset([
+    // Multi-cluster day for Section E (09:00 AM and 02:15 PM)
+    { date: '2026-11-28', dow: 'Sat', week: 2, section: 'E', startMin: 540, endMin: 660, course: 'Course A', type: 'Course', status: 'Active', room: 'CDS 701', rawText: 'x' },
+    { date: '2026-11-28', dow: 'Sat', week: 2, section: 'E', startMin: 540, endMin: 660, course: 'Course B', type: 'Course', status: 'Active', room: 'CDS 702', rawText: 'x' },
+    { date: '2026-11-28', dow: 'Sat', week: 2, section: 'E', startMin: 855, endMin: 975, course: 'Course C', type: 'Course', status: 'Active', room: 'CDS 703', rawText: 'x' },
+    { date: '2026-11-28', dow: 'Sat', week: 2, section: 'E', startMin: 855, endMin: 975, course: 'Course D', type: 'Course', status: 'Active', room: 'CDS 704', rawText: 'x' },
+    // Same-start different-duration sessions must have distinct groupIds
+    { date: '2026-11-29', dow: 'Sun', week: 2, section: 'A', startMin: 540, endMin: 600, course: 'Course X', type: 'Course', status: 'Active', room: 'CDS 705', rawText: 'x' },
+    { date: '2026-11-29', dow: 'Sun', week: 2, section: 'B', startMin: 540, endMin: 660, course: 'Course X', type: 'Course', status: 'Active', room: 'CDS 705', rawText: 'x' },
+    // 3-way clash for Section E where one alt is free and one alt conflicts with Blocker
+    { date: '2026-12-23', dow: 'Wed', week: 6, section: 'E', startMin: 675, endMin: 795, course: 'Alpha', type: 'Course', status: 'Active', room: 'CDS 701', rawText: 'x' },
+    { date: '2026-12-23', dow: 'Wed', week: 6, section: 'E', startMin: 675, endMin: 795, course: 'Beta', type: 'Course', status: 'Active', room: 'CDS 702', rawText: 'x' },
+    { date: '2026-12-23', dow: 'Wed', week: 6, section: 'E', startMin: 675, endMin: 795, course: 'Gamma', type: 'Course', status: 'Active', room: 'CDS 703', rawText: 'x' },
+    // Alternate for Alpha (free on Dec 24)
+    { date: '2026-12-24', dow: 'Thu', week: 6, section: 'A', startMin: 540, endMin: 660, course: 'Alpha', type: 'Course', status: 'Active', room: 'CDS 701', rawText: 'x' },
+    // Alternate for Beta (conflicts with Section E Blocker on Dec 24)
+    { date: '2026-12-24', dow: 'Thu', week: 6, section: 'B', startMin: 855, endMin: 975, course: 'Beta', type: 'Course', status: 'Active', room: 'CDS 702', rawText: 'x' },
+    // Alternate for Gamma (conflicts with Section E Blocker on Dec 24)
+    { date: '2026-12-24', dow: 'Thu', week: 6, section: 'C', startMin: 855, endMin: 975, course: 'Gamma', type: 'Course', status: 'Active', room: 'CDS 703', rawText: 'x' },
+    { date: '2026-12-24', dow: 'Thu', week: 6, section: 'E', startMin: 855, endMin: 975, course: 'Blocker', type: 'Course', status: 'Active', room: 'CDS 709', rawText: 'x' },
+  ]);
+
+  const multi = getClashAdvice(ds, 'E', '2026-11-28', '2026-11-24');
+  assert.equal(multi.hasClash, true);
+  assert.equal(multi.clusters.length, 2);
+  assert.equal(multi.clusters[0].evaluatedSessions.length, 2);
+  assert.equal(multi.clusters[1].evaluatedSessions.length, 2);
+
+  const sameStart = ds.sessions.filter(s => s.date === '2026-11-29' && s.course === 'Course X');
+  assert.equal(sameStart.length, 2);
+  assert.notEqual(sameStart[0].groupId, sameStart[1].groupId);
+
+  const threeWay = getClashAdvice(ds, 'E', '2026-12-23', '2026-11-24');
+  assert.equal(threeWay.hasClash, true);
+  assert.equal(threeWay.clusters.length, 1);
+  assert.equal(threeWay.evaluatedSessions.length, 3);
+  assert.equal(threeWay.recommendation.hasClashFreeOption, false);
+  assert.ok(threeWay.recommendation.reason.includes('Blocker'));
+
+  const offerings = querySubjectSessions(ds, 'Course X', 1, 'A', '2026-11-24');
+  assert.ok(offerings.length >= 1);
+  assert.equal(offerings[0].week, 2);
+});
+
 console.log('\n=== LEVEL 2: LIVE SHEET INGESTION & REAL CLASH LOGIC ===');
 
 const liveDataset = await getLiveDataset(true);
@@ -152,21 +198,6 @@ check('BUG 1 FIX: Section B Nov 25 clash NEVER claims Both can be attended / Cla
     assert.equal(ev.bestAlternate.free, false);
     assert.equal(ev.bestAlternate.conflictsWith[0].course, 'Market Research 1');
   }
-});
-
-check('Multi-cluster day: Section E 2026-11-28 returns 2 separate clusters (09:00 AM and 02:15 PM)', () => {
-  const advice = getClashAdvice(liveDataset, 'E', '2026-11-28', '2026-11-24');
-  assert.equal(advice.hasClash, true);
-  assert.equal(advice.clusters.length, 2, `Expected 2 clusters on Sec E Nov 28, got ${advice.clusters.length}`);
-  assert.equal(advice.clusters[0].evaluatedSessions.length, 2);
-  assert.equal(advice.clusters[1].evaluatedSessions.length, 2);
-});
-
-check('3-way clash cluster: Section E 2026-12-23 returns 3 overlapping classes cleanly', () => {
-  const advice = getClashAdvice(liveDataset, 'E', '2026-12-23', '2026-11-24');
-  assert.equal(advice.hasClash, true);
-  assert.equal(advice.clusters.length, 1);
-  assert.equal(advice.evaluatedSessions.length, 3);
 });
 
 check('Product Growth has equal 8 sessions across A, B, F (Bhanu ODC separated cleanly)', () => {
