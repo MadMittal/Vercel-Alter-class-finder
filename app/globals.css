@@ -277,6 +277,24 @@ header.mu-header {
   border-color: var(--google-red);
 }
 
+.date-jump-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+}
+
+.date-jump-input {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 0;
+  outline: none;
+  cursor: pointer;
+  max-width: 118px;
+}
+
 /* ── Upcoming Clash Summary Strip ───────────────────────────── */
 .clash-summary-banner {
   background: #FFF8E1;
@@ -372,6 +390,17 @@ header.mu-header {
 .today-badge {
   background: var(--google-blue);
   color: #FFFFFF;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: var(--m3-radius-full);
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.past-badge {
+  display: inline-block;
+  background: #E8EAED;
+  color: #5F6368;
   font-size: 11px;
   padding: 2px 8px;
   border-radius: var(--m3-radius-full);

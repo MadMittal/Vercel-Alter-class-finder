@@ -25,6 +25,7 @@ export default function ClientHome({ initialData }) {
 
   const [section, setSection] = useState('A');
   const [dateFilter, setDateFilter] = useState('today_tomorrow');
+  const [selectedDate, setSelectedDate] = useState('');
   const [onlyClashes, setOnlyClashes] = useState(false);
   const prevDateFilterRef = useRef('today_tomorrow');
   const [activeTab, setActiveTab] = useState('schedule');
@@ -38,6 +39,7 @@ export default function ClientHome({ initialData }) {
 
   // Alternates tab state
   const [alternatesSessionId, setAlternatesSessionId] = useState(null);
+  const [showPastAlternates, setShowPastAlternates] = useState(false);
 
   // Subject browser state
   const [courseSearch, setCourseSearch] = useState('');
@@ -155,7 +157,13 @@ export default function ClientHome({ initialData }) {
     if (!dataset || !todayISO) return { timetableDays: [], upcomingClashes: [] };
     let from = todayISO;
     let to = todayISO;
-    if (dateFilter === 'today_tomorrow') {
+    if (dateFilter === 'custom' && selectedDate) {
+      from = selectedDate;
+      to = selectedDate;
+    } else if (dateFilter === 'past') {
+      from = '2000-01-01';
+      to = addDaysISO(todayISO, -1);
+    } else if (dateFilter === 'today_tomorrow') {
       to = addDaysISO(todayISO, 1);
     } else if (dateFilter === '7d') {
       to = addDaysISO(todayISO, 7);
@@ -165,11 +173,12 @@ export default function ClientHome({ initialData }) {
       from = '2000-01-01';
       to = '2099-12-31';
     }
+    const days = queryTimetable(dataset, section, from, to);
     return {
-      timetableDays: queryTimetable(dataset, section, from, to),
+      timetableDays: dateFilter === 'past' ? [...days].reverse() : days,
       upcomingClashes: queryUpcomingClashDays(dataset, section, todayISO),
     };
-  }, [dataset, section, dateFilter, todayISO]);
+  }, [dataset, section, dateFilter, selectedDate, todayISO]);
 
   const clashAdvice = useMemo(() => {
     if (!dataset || !activeClashDay?.date) return null;
@@ -183,11 +192,11 @@ export default function ClientHome({ initialData }) {
   const alternatesData = useMemo(() => {
     if (!dataset || !alternatesSessionId) return null;
     try {
-      return queryAlternates(dataset, section, alternatesSessionId, { showPast: false, todayISO });
+      return queryAlternates(dataset, section, alternatesSessionId, { showPast: showPastAlternates, todayISO });
     } catch (err) {
       return { rows: [], skipped: null, message: err.message };
     }
-  }, [dataset, section, alternatesSessionId, todayISO]);
+  }, [dataset, section, alternatesSessionId, showPastAlternates, todayISO]);
 
   const subjectOfferings = useMemo(() => {
     if (!dataset || !selectedCourse || !selectedSessionNo) return [];
@@ -294,6 +303,8 @@ export default function ClientHome({ initialData }) {
   }
 
   function openAlternatesForSession(sessionId, returnTo = 'schedule') {
+    const target = dataset?.sessions?.find(s => s.id === sessionId);
+    setShowPastAlternates(Boolean(target && todayISO && target.date < todayISO));
     setAlternatesReturnTab(returnTo);
     setAlternatesSessionId(sessionId);
     setActiveTab('alternates');
@@ -342,6 +353,8 @@ export default function ClientHome({ initialData }) {
     const formatted = formatDisplayDate(isoDate, dow);
     if (isoDate === todayISO) return `${formatted} (Today)`;
     if (isoDate === addDaysISO(todayISO, 1)) return `${formatted} (Tomorrow)`;
+    if (isoDate === addDaysISO(todayISO, -1)) return `${formatted} (Yesterday)`;
+    if (todayISO && isoDate < todayISO) return `${formatted} (Past)`;
     return formatted;
   }
 
@@ -486,12 +499,42 @@ export default function ClientHome({ initialData }) {
               </button>
               <button
                 type="button"
+                className={`filter-pill ${dateFilter === 'past' && !onlyClashes ? 'active' : ''}`}
+                aria-pressed={dateFilter === 'past' && !onlyClashes}
+                onClick={() => { setOnlyClashes(false); setDateFilter('past'); }}
+              >
+                ⏪ Past Dates
+              </button>
+              <button
+                type="button"
                 className={`filter-pill ${dateFilter === 'all' && !onlyClashes ? 'active' : ''}`}
                 aria-pressed={dateFilter === 'all' && !onlyClashes}
                 onClick={() => { setOnlyClashes(false); setDateFilter('all'); }}
               >
                 🗓️ Entire Term
               </button>
+              <label className={`filter-pill date-jump-pill ${dateFilter === 'custom' && !onlyClashes ? 'active' : ''}`} title="Jump to any past or future date">
+                <span>📆</span>
+                <input
+                  type="date"
+                  className="date-jump-input"
+                  aria-label="Jump to a specific date"
+                  value={dateFilter === 'custom' ? selectedDate : ''}
+                  min={dataset?.meta?.minDate || undefined}
+                  max={dataset?.meta?.maxDate || undefined}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setOnlyClashes(false);
+                    if (val) {
+                      setSelectedDate(val);
+                      setDateFilter('custom');
+                    } else {
+                      setSelectedDate('');
+                      setDateFilter('today_tomorrow');
+                    }
+                  }}
+                />
+              </label>
               {upcomingClashes.length > 0 && (
                 <button
                   type="button"
@@ -601,9 +644,13 @@ export default function ClientHome({ initialData }) {
                 <p style={{ fontSize: 14, color: 'var(--text-secondary)', marginBottom: 14 }}>
                   {onlyClashes
                     ? 'No clashes in the selected dates! Tap below to see all dates or upcoming clashes.'
-                    : dateFilter === 'today_tomorrow'
-                      ? 'Section ' + section + ' has no scheduled classes today or tomorrow.'
-                      : 'No sessions found in this date range.'}
+                    : dateFilter === 'custom' && selectedDate
+                      ? 'Section ' + section + ' has no scheduled classes on ' + formatDisplayDate(selectedDate, '') + '.'
+                      : dateFilter === 'past'
+                        ? 'No past classes found for Section ' + section + '.'
+                        : dateFilter === 'today_tomorrow'
+                          ? 'Section ' + section + ' has no scheduled classes today or tomorrow.'
+                          : 'No sessions found in this date range.'}
                 </p>
                 <button
                   className="action-attend-btn"
@@ -616,6 +663,7 @@ export default function ClientHome({ initialData }) {
             ) : (
               visibleDays.map(d => {
                 const isToday = d.date === todayISO;
+                const isPastDay = Boolean(todayISO && d.date < todayISO);
                 const clashingCount = d.sessions.filter(s => s.isClashing).length;
 
                 return (
@@ -624,6 +672,7 @@ export default function ClientHome({ initialData }) {
                       <div className={`day-label ${isToday ? 'today' : ''}`}>
                         <span>{formatDisplayDate(d.date, d.dow)}</span>
                         {isToday && <span className="today-badge">Today</span>}
+                        {isPastDay && <span className="past-badge">Past</span>}
                       </div>
                       {d.hasClash && clashingCount > 0 && (
                         <button type="button" className="clash-alert-pill" onClick={() => openClashResolver(d)}>
@@ -687,6 +736,17 @@ export default function ClientHome({ initialData }) {
                                 onClick={() => openAlternatesForSession(s.id, 'schedule')}
                               >
                                 Find Alternate →
+                              </button>
+                            </div>
+                          )}
+                          {isPastDay && !s.isClashing && s.type === 'Course' && s.no && (
+                            <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 8 }}>
+                              <button
+                                type="button"
+                                className="link-inline-btn"
+                                onClick={() => openAlternatesForSession(s.id, 'schedule')}
+                              >
+                                Check alternate slots →
                               </button>
                             </div>
                           )}
@@ -1137,7 +1197,16 @@ export default function ClientHome({ initialData }) {
                 </div>
                 <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 4 }}>
                   Section {section} slot: {formatDisplayDate(skippedSession.date, skippedSession.dow)} at {formatMinTo12h(skippedSession.startMin)}
+                  {todayISO && skippedSession.date < todayISO && <span className="past-badge" style={{ marginLeft: 8 }}>Past</span>}
                 </div>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, marginTop: 10, fontSize: 13, fontWeight: 600, color: 'var(--text-primary)', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={showPastAlternates}
+                    onChange={(e) => setShowPastAlternates(e.target.checked)}
+                  />
+                  Include past dates
+                </label>
               </div>
             )}
 
@@ -1171,7 +1240,10 @@ export default function ClientHome({ initialData }) {
                     </div>
 
                     <div className="alt-header-row">
-                      <div className="alt-datetime">{dateFormatted} · {alt.timeFormatted}</div>
+                      <div className="alt-datetime">
+                        {dateFormatted} · {alt.timeFormatted}
+                        {alt.isPast && <span className="past-badge" style={{ marginLeft: 8, verticalAlign: 'middle' }}>Past</span>}
+                      </div>
                       <div>
                         {isFree ? (
                           <span className="pill-badge" style={{ background: 'var(--google-green-surface)', color: 'var(--google-green)', fontWeight: 700 }}>
@@ -1286,7 +1358,10 @@ export default function ClientHome({ initialData }) {
                 return (
                   <div key={idx} className={`class-card ${isOwnSectionSlot ? (otherConflicts.length > 0 ? 'clash' : '') : r.free ? 'alternate' : 'clash'}`} style={{ marginBottom: 10 }}>
                     <div className="card-top-row">
-                      <div className="course-name">{dateFormatted} · {r.timeFormatted}</div>
+                      <div className="course-name">
+                        {dateFormatted} · {r.timeFormatted}
+                        {r.isPast && <span className="past-badge" style={{ marginLeft: 8, verticalAlign: 'middle' }}>Past</span>}
+                      </div>
                       <div className="card-badges">
                         {isOwnSectionSlot ? (
                           <span className="pill-badge badge-session">
